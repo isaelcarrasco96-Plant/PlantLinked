@@ -1,0 +1,92 @@
+from fastapi import FastAPI, Request, Form, Depends, HTTPException
+from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse, RedirectResponse
+import uvicorn
+import stripe
+import os
+from sqlalchemy import create_engine, Column, Integer, String, Float, Text, DateTime
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker, Session
+import datetime
+
+stripe.api_key = os.getenv("STRIPE_SECRET_KEY")
+DATABASE_URL = "sqlite:///./plantlinked.db"
+
+engine = create_engine(DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+app = FastAPI()
+app.mount("/static", StaticFiles(directory="static"), name="static")
+templates = Jinja2Templates(directory="templates")
+
+class OrderRequest(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True, index=True)
+    buyer_name = Column(String)
+    buyer_email = Column(String)
+    buyer_phone = Column(String)
+    delivery_address = Column(Text)
+    delivery_date = Column(String)
+    plants_json = Column(Text)
+    total_price = Column(Float)
+    freight_cost = Column(Float, nullable=True)
+    status = Column(String, default="pending")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    stripe_payment_intent = Column(String, nullable=True)
+
+Base.metadata.create_all(bind=engine)
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    return templates.TemplateResponse("index.html", {"request": request})
+
+@app.get("/search", response_class=HTMLResponse)
+async def search_page(request: Request):
+    return templates.TemplateResponse("search.html", {"request": request})
+
+@app.post("/checkout")
+async def checkout(
+    request: Request,
+    buyer_name: str = Form(...),
+    buyer_email: str = Form(...),
+    buyer_phone: str = Form(...),
+    delivery_address: str = Form(...),
+    delivery_date: str = Form(...),
+    plants: str = Form(...),
+    total: float = Form(...),
+    db: Session = Depends(get_db)
+):
+    order = OrderRequest(
+        buyer_name=buyer_name,
+        buyer_email=buyer_email,
+        buyer_phone=buyer_phone,
+        delivery_address=delivery_address,
+        delivery_date=delivery_date,
+        plants_json=plants,
+        total_price=total,
+        status="pending"
+    )
+    db.add(order)
+    db.commit()
+    db.refresh(order)
+
+    return RedirectResponse(url=f"/thank-you/{order.id}", status_code=303)
+
+@app.get("/thank-you/{order_id}", response_class=HTMLResponse)
+async def thank_you(request: Request, order_id: int, db: Session = Depends(get_db)):
+    order = db.query(OrderRequest).filter(OrderRequest.id == order_id).first()
+    if not order:
+        raise HTTPException(404)
+    return templates.TemplateResponse("thankyou.html", {"request": request, "order": order})
+
+if __name__ == "__main__":
+    uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=True)
